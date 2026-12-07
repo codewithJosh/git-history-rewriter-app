@@ -49,7 +49,7 @@ jobs:
         run: npm run test:integration
 
       - name: Build Windows NSIS installer
-        run: npm run dist -- --win --publish never
+        run: npm run dist:win
 
       - name: Verify Windows NSIS installer
         id: verify-installer

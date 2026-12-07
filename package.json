@@ -11,7 +11,7 @@
     "test:integration": "vitest run src/migration-engine",
     "lint": "tsc -b --pretty false",
     "dist": "npm run build && electron-builder --publish never",
-    "dist:release": "npm run build && electron-builder --publish onTag"
+    "dist:win": "npm run build && electron-builder --win --publish never"
   },
   "build": {
     "appId": "com.dacs.githistoryrewriter",
