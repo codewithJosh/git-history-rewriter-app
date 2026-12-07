@@ -74,36 +74,129 @@ jobs:
         shell: pwsh
         run: |
           $installer = Get-Item '${{ steps.verify-installer.outputs.installer_path }}'
+          $expectedInstallDirectory = Join-Path $env:RUNNER_TEMP 'GHR-Install'
 
           Write-Host "Installing: $($installer.FullName)"
+          Write-Host "Requested per-user installation directory: $expectedInstallDirectory"
 
           $install = Start-Process `
             -FilePath $installer.FullName `
-            -ArgumentList '/S' `
+            -ArgumentList @('/S', "/D=$expectedInstallDirectory") `
             -Wait `
             -PassThru
 
-          if ($install.ExitCode -ne 0) {
-            throw "Installer failed with exit code $($install.ExitCode)."
+          $registryPaths = @(
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+          )
+          $appRegistryEntries = @(
+            foreach ($registryPath in $registryPaths) {
+              Get-ItemProperty $registryPath -ErrorAction SilentlyContinue |
+                Where-Object { $_.DisplayName -like '*Git History Rewriter*' }
+            }
+          )
+
+          $candidateDirectories = @($expectedInstallDirectory)
+          foreach ($entry in $appRegistryEntries) {
+            if ($entry.InstallLocation) {
+              $candidateDirectories += $entry.InstallLocation.Trim('"')
+            }
+            if ($entry.DisplayIcon) {
+              $iconPath = $entry.DisplayIcon.Trim('"') -replace ',\s*-?\d+$', ''
+              if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
+                $candidateDirectories += Split-Path -Parent $iconPath
+              }
+            }
           }
 
-          $app = Join-Path `
-            $env:LOCALAPPDATA `
-            'Programs/Git History Rewriter/Git History Rewriter.exe'
+          $searchRoots = @(
+            (Join-Path $env:LOCALAPPDATA 'Programs'),
+            $env:ProgramFiles,
+            ${env:ProgramFiles(x86)}
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } |
+            Select-Object -Unique
 
-          if (-not (Test-Path $app)) {
-            throw "Installed application not found at $app"
+          $appCandidates = @(
+            foreach ($directory in ($candidateDirectories | Select-Object -Unique)) {
+              if (Test-Path -LiteralPath $directory -PathType Container) {
+                Get-ChildItem -LiteralPath $directory `
+                  -Filter 'Git History Rewriter.exe' `
+                  -File `
+                  -Recurse `
+                  -Depth 3 `
+                  -ErrorAction SilentlyContinue
+              }
+            }
+
+            foreach ($root in $searchRoots) {
+              Get-ChildItem -LiteralPath $root `
+                -Filter 'Git History Rewriter.exe' `
+                -File `
+                -Recurse `
+                -Depth 4 `
+                -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match 'Git History Rewriter|git-history-rewriter' }
+            }
+          ) | Sort-Object FullName -Unique
+
+          if ($install.ExitCode -ne 0 -or -not $appCandidates) {
+            Write-Host "Installer exit code: $($install.ExitCode)"
+            Write-Host "Expected per-user installation directory: $expectedInstallDirectory"
+
+            if (Test-Path -LiteralPath $expectedInstallDirectory -PathType Container) {
+              Write-Host 'Expected directory contents:'
+              Get-ChildItem -LiteralPath $expectedInstallDirectory -Force |
+                Format-Table FullName, Length, LastWriteTime |
+                Out-String |
+                Write-Host
+            } else {
+              Write-Host 'Expected directory does not exist.'
+            }
+
+            Write-Host 'Matching uninstall registry entries:'
+            if ($appRegistryEntries) {
+              $appRegistryEntries |
+                Select-Object DisplayName, DisplayVersion, InstallLocation, DisplayIcon, UninstallString |
+                Format-List |
+                Out-String |
+                Write-Host
+            } else {
+              Write-Host 'No matching uninstall registry entries found.'
+            }
+
+            Write-Host 'Matching application files under common install roots:'
+            foreach ($root in $searchRoots) {
+              Write-Host "Search root: $root"
+              Get-ChildItem -LiteralPath $root `
+                -Filter 'Git History Rewriter.exe' `
+                -File `
+                -Recurse `
+                -Depth 4 `
+                -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty FullName |
+                Write-Host
+            }
+
+            throw "Installer verification failed (exit code $($install.ExitCode)); Git History Rewriter.exe was not found or the installer returned an error. Review the installation directory and uninstall registry diagnostics above."
           }
+
+          $app = $appCandidates[0].FullName
+          Write-Host "Discovered installed application: $app"
 
           $process = Start-Process -FilePath $app -PassThru
 
-          Start-Sleep -Seconds 8
+          Start-Sleep -Seconds 10
 
           if ($process.HasExited) {
             throw "Application exited during startup with code $($process.ExitCode)."
           }
 
-          Stop-Process -Id $process.Id -Force
+          if (-not $process.CloseMainWindow()) {
+            Stop-Process -Id $process.Id -Force
+          } elseif (-not $process.WaitForExit(5000)) {
+            Stop-Process -Id $process.Id -Force
+          }
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4

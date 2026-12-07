@@ -16,6 +16,7 @@
   "build": {
     "appId": "com.dacs.githistoryrewriter",
     "productName": "Git History Rewriter",
+    "executableName": "Git History Rewriter",
     "directories": {
       "output": "release"
     },
@@ -26,6 +27,11 @@
     "win": {
       "target": "nsis",
       "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false
     }
   },
   "dependencies": {
