@@ -71,7 +71,7 @@ export default function App() {
       replacementName: name,
       replacementEmail: email,
       applyToAuthor: true,
-      applyToCommiter: true,
+      applyToCommitter: true,
     }]);
   }
 
@@ -251,8 +251,8 @@ export default function App() {
               <div className="checks">
                 <label><input type="checkbox" checked={mapping.applyToAuthor}
                   onChange={(event) => updateMapping(index, { applyToAuthor: event.target.checked })} />Author</label>
-                <label><input type="checkbox" checked={mapping.applyToCommiter}
-                  onChange={(event) => updateMapping(index, { applyToCommiter: event.target.checked })} />Committer</label>
+                <label><input type="checkbox" checked={mapping.applyToCommitter}
+                  onChange={(event) => updateMapping(index, { applyToCommitter: event.target.checked })} />Committer</label>
               </div>
               <button onClick={() => setMappings((current) => current.filter((_, currentIndex) => currentIndex !== index))}>Remove</button>
             </div>
@@ -339,12 +339,12 @@ export default function App() {
           {report?.success && (
             <div className="export-grid">
               <div><h2>Git bundle</h2><p>Preserves commits, branches, and tags.</p><button onClick={exportBundle}>Export .bundle</button></div>
-              <div><h2>Project ZIP</h2><p>Project files only. It does not preserve Git history.</p><button onClick={exportZip}>Export .zip</button></div>
+              <div><h2>Project ZIP</h2><p>A ZIP contains the project files, not the Git history. Choose Git bundle to preserve commits, branches, and tags.</p><button onClick={exportZip}>Export .zip</button></div>
               <div><h2>Push to GitHub</h2><p>Use an empty destination repository.</p>
                 <input className="field" value={destinationUrl} onChange={(event) => setDestinationUrl(event.target.value)}
                   placeholder="https://github.com/owner/new-repository.git" />
                 <label><input type="checkbox" checked={forcePush} onChange={(event) => setForcePush(event.target.checked)} />
-                  I confirm this is a destructive/force-push operation</label>
+                  I understand a force-push replaces remote refs and can discard destination history</label>
                 <button onClick={push} disabled={busy || !destinationUrl}>Push</button>
               </div>
             </div>

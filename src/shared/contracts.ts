@@ -14,7 +14,7 @@ export interface IdentityMapping {
   replacementName: string;
   replacementEmail: string;
   applyToAuthor: boolean;
-  applyToCommiter: boolean;
+  applyToCommitter: boolean;
 }
 
 export interface DateConfiguration {

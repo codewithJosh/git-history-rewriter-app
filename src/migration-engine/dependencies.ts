@@ -11,11 +11,19 @@ async function commandVersion(executable: string, args: string[]) {
   }
 }
 
-export async function detectDependencies(): Promise<DependencyStatus> {
-  const gitVersion = await commandVersion("git", ["--version"]);
-  const pythonVersion =
-    (await commandVersion(process.platform === "win32" ? "py" : "python3", process.platform === "win32" ? ["--version"] : ["--version"]));
-  const filterVersion = await commandVersion("git", ["filter-repo", "-h"]);
+export async function detectDependencies(commands: {
+  git?: string;
+  python?: string;
+  filterRepo?: string;
+} = {}): Promise<DependencyStatus> {
+  const gitCommand = commands.git ?? "git";
+  const pythonCommand = commands.python ??
+    (process.platform === "win32" ? "py" : "python3");
+  const filterCommand = commands.filterRepo ?? gitCommand;
+  const gitVersion = await commandVersion(gitCommand, ["--version"]);
+  const pythonVersion = await commandVersion(pythonCommand, ["--version"]);
+  const filterVersion = await commandVersion(filterCommand,
+    commands.filterRepo ? ["--version"] : ["filter-repo", "--version"]);
 
   const windowsGitGuide =
     process.platform === "win32"
@@ -34,17 +42,17 @@ export async function detectDependencies(): Promise<DependencyStatus> {
     git: {
       available: Boolean(gitVersion),
       version: gitVersion,
-      guidance: gitVersion ? "Git is available." : windowsGitGuide,
+      guidance: gitVersion ? `Git is available (${gitVersion}).` : windowsGitGuide,
     },
     python: {
       available: Boolean(pythonVersion),
       version: pythonVersion,
-      guidance: pythonVersion ? "Python is available." : pythonGuide,
+      guidance: pythonVersion ? `Python is available (${pythonVersion}).` : pythonGuide,
     },
     filterRepo: {
       available: Boolean(filterVersion),
       version: filterVersion,
-      guidance: filterVersion ? "git-filter-repo is available." : filterGuide,
+      guidance: filterVersion ? `git-filter-repo is available (${filterVersion}).` : filterGuide,
     },
     ready: Boolean(gitVersion && pythonVersion && filterVersion),
   };

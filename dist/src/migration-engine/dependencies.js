@@ -13,10 +13,14 @@ async function commandVersion(executable, args) {
         return undefined;
     }
 }
-async function detectDependencies() {
-    const gitVersion = await commandVersion("git", ["--version"]);
-    const pythonVersion = (await commandVersion(process.platform === "win32" ? "py" : "python3", process.platform === "win32" ? ["--version"] : ["--version"]));
-    const filterVersion = await commandVersion("git", ["filter-repo", "-h"]);
+async function detectDependencies(commands = {}) {
+    const gitCommand = commands.git ?? "git";
+    const pythonCommand = commands.python ??
+        (process.platform === "win32" ? "py" : "python3");
+    const filterCommand = commands.filterRepo ?? gitCommand;
+    const gitVersion = await commandVersion(gitCommand, ["--version"]);
+    const pythonVersion = await commandVersion(pythonCommand, ["--version"]);
+    const filterVersion = await commandVersion(filterCommand, commands.filterRepo ? ["--version"] : ["filter-repo", "--version"]);
     const windowsGitGuide = process.platform === "win32"
         ? "Install 64-bit Git for Windows and enable Git from the command line. Restart this application afterward."
         : "Install Git using your operating system package manager.";
@@ -30,17 +34,17 @@ async function detectDependencies() {
         git: {
             available: Boolean(gitVersion),
             version: gitVersion,
-            guidance: gitVersion ? "Git is available." : windowsGitGuide,
+            guidance: gitVersion ? `Git is available (${gitVersion}).` : windowsGitGuide,
         },
         python: {
             available: Boolean(pythonVersion),
             version: pythonVersion,
-            guidance: pythonVersion ? "Python is available." : pythonGuide,
+            guidance: pythonVersion ? `Python is available (${pythonVersion}).` : pythonGuide,
         },
         filterRepo: {
             available: Boolean(filterVersion),
             version: filterVersion,
-            guidance: filterVersion ? "git-filter-repo is available." : filterGuide,
+            guidance: filterVersion ? `git-filter-repo is available (${filterVersion}).` : filterGuide,
         },
         ready: Boolean(gitVersion && pythonVersion && filterVersion),
     };

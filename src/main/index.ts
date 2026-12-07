@@ -9,7 +9,7 @@ import {
   pushToDestination,
   rewriteHistory,
   validateRepositoryUrl,
-  verifyRepository,
+  verifyMigration,
 } from "../migration-engine/git";
 import { detectDependencies } from "../migration-engine/dependencies";
 import { MigrationConfig, MigrationReport } from "../shared/contracts";
@@ -104,7 +104,9 @@ ipcMain.handle("migration.run", async (_event, payload: unknown) => {
   } else {
     validateLocalPath(config.source.path);
   }
-  migrationAbort = new AbortController();
+  if (migrationAbort) throw new Error("A migration is already in progress.");
+  const controller = new AbortController();
+  migrationAbort = controller;
   const stages: MigrationReport["stages"] = [
     { name: "Preparing workspace", status: "running" },
     { name: "Cloning repository", status: "pending" },
@@ -135,23 +137,29 @@ ipcMain.handle("migration.run", async (_event, payload: unknown) => {
     }
     stages[0].status = "complete";
     stages[1].status = "running";
-    workspace = await createWorkingClone(source);
+    workspace = await createWorkingClone(source, controller.signal);
     const inspection = await inspectRepository(workspace);
     report.branchesBefore = inspection.branches;
     report.tagsBefore = inspection.tags;
     stages[1].status = "complete";
     stages[2].status = "running";
-    report.rewrittenCommits = await rewriteHistory(workspace, config.mappings, config.dates);
+    report.rewrittenCommits = await rewriteHistory(
+      workspace,
+      config.mappings,
+      config.dates,
+      controller.signal,
+    );
     stages[2].status = "complete";
     stages[3].status = "running";
-    const verification = await verifyRepository(workspace);
+    const verification = await verifyMigration(workspace, inspection, config.mappings);
+    if (controller.signal.aborted) throw new Error("Migration cancelled.");
     report.fsckPassed = verification.fsckPassed;
     report.errors.push(...verification.errors);
     const rewrittenInspection = await inspectRepository(workspace);
     report.branchesAfter = rewrittenInspection.branches;
     report.tagsAfter = rewrittenInspection.tags;
-    report.workspacePath = workspace;
     report.success = report.fsckPassed && report.errors.length === 0;
+    if (report.success) report.workspacePath = workspace;
     stages[3].status = report.success ? "complete" : "failed";
   } catch (error) {
     const message = error instanceof Error ? error.message : "Migration failed.";
@@ -159,7 +167,10 @@ ipcMain.handle("migration.run", async (_event, payload: unknown) => {
     const running = stages.find((stage) => stage.status === "running");
     if (running) running.status = "failed";
   } finally {
-    migrationAbort = undefined;
+    if (!report.success && workspace) {
+      await fs.promises.rm(path.dirname(workspace), { recursive: true, force: true });
+    }
+    if (migrationAbort === controller) migrationAbort = undefined;
   }
   return report;
 });

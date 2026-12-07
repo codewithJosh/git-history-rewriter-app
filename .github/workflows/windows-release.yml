@@ -1,0 +1,47 @@
+name: Windows release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Git rewrite dependency
+        run: python -m pip install git-filter-repo
+      - name: Install dependencies
+        run: npm ci
+      - name: Run real Git integration tests
+        run: npm test
+      - name: Build Windows NSIS installer
+        run: npm run dist -- --win
+      - name: Install and launch packaged application
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem release -Filter '*Setup*.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer was not generated.' }
+          Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait
+          $app = Join-Path $env:LOCALAPPDATA 'Programs/Git History Rewriter/Git History Rewriter.exe'
+          if (-not (Test-Path $app)) { throw "Installed application not found at $app" }
+          $process = Start-Process -FilePath $app -PassThru
+          Start-Sleep -Seconds 8
+          if ($process.HasExited) { throw "Application exited during startup with code $($process.ExitCode)." }
+          Stop-Process -Id $process.Id -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: release/*Setup*.exe
+          if-no-files-found: error

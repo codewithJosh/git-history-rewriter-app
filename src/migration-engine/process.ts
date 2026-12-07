@@ -21,10 +21,21 @@ export function runProcess(
   options: RunOptions = {},
 ): Promise<RunResult> {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      resolve({ exitCode: -1, stdout: "", stderr: "", timedOut: false, cancelled: true });
+      return;
+    }
+    const {
+      timeoutMs,
+      onStdout,
+      onStderr,
+      signal,
+      ...spawnOptions
+    } = options;
     const child = spawn(executable, args, {
-      ...options,
+      ...spawnOptions,
       shell: false,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: { ...process.env, ...spawnOptions.env, GIT_TERMINAL_PROMPT: "0" },
     });
     let stdout = "";
     let stderr = "";
@@ -32,7 +43,7 @@ export function runProcess(
     let cancelled = false;
     let timer: NodeJS.Timeout | undefined;
 
-    if (options.timeoutMs) {
+    if (timeoutMs) {
       timer = setTimeout(() => {
         timedOut = true;
         child.kill("SIGKILL");
@@ -42,17 +53,17 @@ export function runProcess(
       cancelled = true;
       child.kill("SIGTERM");
     };
-    options.signal?.addEventListener("abort", cancel, { once: true });
+    signal?.addEventListener("abort", cancel, { once: true });
 
     child.stdout?.on("data", (chunk) => {
       const text = chunk.toString();
       stdout += text;
-      options.onStdout?.(text);
+      onStdout?.(text);
     });
     child.stderr?.on("data", (chunk) => {
       const text = chunk.toString();
       stderr += text;
-      options.onStderr?.(text);
+      onStderr?.(text);
     });
     child.on("error", (error) => {
       if (timer) clearTimeout(timer);
@@ -60,7 +71,7 @@ export function runProcess(
     });
     child.on("close", (exitCode) => {
       if (timer) clearTimeout(timer);
-      options.signal?.removeEventListener("abort", cancel);
+      signal?.removeEventListener("abort", cancel);
       resolve({ exitCode: exitCode ?? -1, stdout, stderr, timedOut, cancelled });
     });
   });

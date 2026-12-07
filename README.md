@@ -12,7 +12,7 @@ A local-first Electron application for inspecting and selectively rewriting Git 
 - Real `git-filter-repo` rewriting in a disposable clone.
 - `git fsck` and bundle verification.
 - Git bundle and project ZIP export.
-- Optional push to an empty GitHub destination with explicit force confirmation.
+- Optional GitHub push through the user's configured Git credential helper, with explicit confirmation before overwriting a non-empty destination.
 
 ## Requirements
 
@@ -21,6 +21,8 @@ Install and restart the application after installing:
 - Git
 - Python 3
 - `git-filter-repo`
+
+Git, Python, and `git-filter-repo` are **not bundled**. The app detects system installs on `PATH`; GitHub authentication is delegated to the Git credential helper configured by the user.
 
 Windows:
 
@@ -44,7 +46,7 @@ npm run build
 npm run dist
 ```
 
-The Windows NSIS installer is written to `release/`.
+On Windows, `npm run dist -- --win` writes the NSIS installer to `release/`. The `Windows release` GitHub Actions workflow builds it, silently installs it, and smoke-tests startup. A Linux/WSL cross-build is not considered a finished Windows installer unless Wine is available and the installer passes the same install-and-launch check.
 
 ## Safety
 

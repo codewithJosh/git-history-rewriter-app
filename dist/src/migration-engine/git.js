@@ -35,11 +35,13 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.validateRepositoryUrl = validateRepositoryUrl;
 exports.validateReplacement = validateReplacement;
+exports.validateIdentityMappings = validateIdentityMappings;
 exports.validateDateConfiguration = validateDateConfiguration;
 exports.inspectRepository = inspectRepository;
 exports.createWorkingClone = createWorkingClone;
 exports.rewriteHistory = rewriteHistory;
 exports.verifyRepository = verifyRepository;
+exports.verifyMigration = verifyMigration;
 exports.createBundle = createBundle;
 exports.createZip = createZip;
 exports.pushToDestination = pushToDestination;
@@ -51,15 +53,19 @@ function validateRepositoryUrl(value) {
     const trimmed = value.trim();
     if (!trimmed)
         return "Repository URL is required.";
-    if (/^git@[^:\s]+:[^\s]+$/u.test(trimmed))
+    if (/^git@github\.com:[^\s]+$/iu.test(trimmed))
         return undefined;
+    if (/^git@/iu.test(trimmed))
+        return "Only GitHub SSH URLs are supported.";
     try {
         const url = new URL(trimmed);
-        if (!["https:", "http:"].includes(url.protocol))
+        if (url.protocol !== "https:")
             return "Only HTTPS or SSH GitHub URLs are supported.";
         if (url.hostname.toLowerCase() !== "github.com") {
             return "Only github.com repositories are supported.";
         }
+        if (url.username || url.password)
+            return "Credentials must not be embedded in repository URLs.";
         return undefined;
     }
     catch {
@@ -69,11 +75,37 @@ function validateRepositoryUrl(value) {
 function validateReplacement(value) {
     if (!value.replacementName.trim())
         return "Replacement name is required.";
+    if (/[\u0000-\u001f\u007f]/u.test(value.replacementName)) {
+        return "Replacement name cannot contain control characters.";
+    }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(value.replacementEmail.trim())) {
         return "Replacement email must be a valid email address.";
     }
-    if (!value.applyToAuthor && !value.applyToCommiter) {
+    if (/[\u0000-\u001f\u007f]/u.test(value.replacementEmail)) {
+        return "Replacement email cannot contain control characters.";
+    }
+    if (!value.applyToAuthor && !value.applyToCommitter) {
         return "Each mapping must apply to authors, committers, or both.";
+    }
+    return undefined;
+}
+function validateIdentityMappings(mappings) {
+    const sources = new Set();
+    const destinations = new Map();
+    for (const mapping of mappings) {
+        const invalid = validateReplacement(mapping);
+        if (invalid)
+            return invalid;
+        const source = JSON.stringify([mapping.existingName, mapping.existingEmail]);
+        if (sources.has(source))
+            return "An existing identity can only have one mapping.";
+        sources.add(source);
+        const destination = JSON.stringify([mapping.replacementName, mapping.replacementEmail]);
+        const otherSource = destinations.get(destination);
+        if (otherSource && otherSource !== source) {
+            return "Two different identities cannot map to the same replacement identity.";
+        }
+        destinations.set(destination, source);
     }
     return undefined;
 }
@@ -201,80 +233,156 @@ async function inspectRepository(repositoryPath) {
         warnings,
     };
 }
-async function createWorkingClone(source) {
+async function createWorkingClone(source, signal) {
     const workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "git-history-rewriter-"));
     const destination = path.join(workspace, "rewrite");
-    if (source.kind === "local") {
-        const result = await (0, process_1.runProcess)("git", ["clone", "--no-local", "--", source.path, destination], {
-            timeoutMs: 30 * 60 * 1000,
-        });
-        if (result.exitCode !== 0)
-            throw new Error(result.stderr || "Local clone failed.");
+    try {
+        const sourcePath = source.kind === "local" ? source.path : source.url;
+        if (source.kind === "github") {
+            const error = validateRepositoryUrl(source.url);
+            if (error)
+                throw new Error(error);
+        }
+        const clone = await (0, process_1.runProcess)("git", [
+            "clone", ...(source.kind === "local" ? ["--no-local"] : []),
+            "--", sourcePath, destination,
+        ], { timeoutMs: 30 * 60 * 1000, signal });
+        if (clone.cancelled)
+            throw new Error("Clone cancelled.");
+        if (clone.exitCode !== 0)
+            throw new Error(clone.stderr || "Repository clone failed.");
+        const fetch = await (0, process_1.runProcess)("git", [
+            "-C", destination, "fetch", "origin", "+refs/heads/*:refs/rewriter/heads/*", "--tags",
+        ], { timeoutMs: 30 * 60 * 1000, signal });
+        if (fetch.cancelled)
+            throw new Error("Clone cancelled.");
+        if (fetch.exitCode !== 0)
+            throw new Error(fetch.stderr || "Fetching all branches failed.");
+        const branchRefs = await (0, process_1.runProcess)("git", [
+            "-C", destination, "for-each-ref", "--format=%(refname) %(objectname)", "refs/rewriter/heads",
+        ]);
+        if (branchRefs.exitCode !== 0)
+            throw new Error(branchRefs.stderr || "Listing fetched branches failed.");
+        for (const line of branchRefs.stdout.split(/\r?\n/u).filter(Boolean)) {
+            const [sourceRef, objectId] = line.split(" ");
+            const branchName = sourceRef.slice("refs/rewriter/heads/".length);
+            const update = await (0, process_1.runProcess)("git", [
+                "-C", destination, "update-ref", `refs/heads/${branchName}`, objectId,
+            ]);
+            if (update.exitCode !== 0)
+                throw new Error(update.stderr || `Could not preserve branch ${branchName}.`);
+        }
+        const cleanupRefs = await (0, process_1.runProcess)("git", [
+            "-C", destination, "for-each-ref", "--format=%(refname)", "refs/rewriter/heads",
+        ]);
+        for (const ref of cleanupRefs.stdout.split(/\r?\n/u).filter(Boolean)) {
+            await (0, process_1.runProcess)("git", ["-C", destination, "update-ref", "-d", ref]);
+        }
+        await (0, process_1.runProcess)("git", ["-C", destination, "checkout", "--force"]);
+        if (signal?.aborted)
+            throw new Error("Clone cancelled.");
+        return destination;
     }
-    else {
-        const error = validateRepositoryUrl(source.url);
-        if (error)
-            throw new Error(error);
-        const result = await (0, process_1.runProcess)("git", ["clone", "--", source.url, destination], {
-            timeoutMs: 30 * 60 * 1000,
-        });
-        if (result.exitCode !== 0)
-            throw new Error(result.stderr || "Remote clone failed.");
+    catch (error) {
+        await fs.promises.rm(workspace, { recursive: true, force: true });
+        throw error;
     }
-    return destination;
 }
-function pythonBytes(value) {
-    return JSON.stringify(Buffer.from(value).toString("latin1"));
+function gitDate(value) {
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime()))
+        throw new Error("A configured date is invalid.");
+    const explicitOffset = value.match(/([+-])(\d{2}):?(\d{2})$/u);
+    const minutes = explicitOffset
+        ? (explicitOffset[1] === "+" ? 1 : -1) *
+            (Number(explicitOffset[2]) * 60 + Number(explicitOffset[3]))
+        : -parsed.getTimezoneOffset();
+    const sign = minutes < 0 ? "-" : "+";
+    const absolute = Math.abs(minutes);
+    return {
+        epoch: Math.floor(parsed.getTime() / 1000),
+        offset: `${sign}${String(Math.floor(absolute / 60)).padStart(2, "0")}${String(absolute % 60).padStart(2, "0")}`,
+    };
 }
-async function rewriteHistory(repositoryPath, mappings, dates) {
-    const before = await (0, process_1.runProcess)("git", ["-C", repositoryPath, "rev-list", "--all", "--count"]);
-    const identityLines = [];
+async function rewriteHistory(repositoryPath, mappings, dates, signal) {
+    const mappingError = validateIdentityMappings(mappings);
+    if (mappingError)
+        throw new Error(mappingError);
+    const dateError = validateDateConfiguration(dates);
+    if (dateError)
+        throw new Error(dateError);
+    const beforeInspection = await inspectRepository(repositoryPath);
     for (const mapping of mappings) {
-        const key = `${mapping.existingName}\0${mapping.existingEmail}`;
-        void key;
+        if (mapping.applyToAuthor && beforeInspection.authorIdentities.some((identity) => identity.name === mapping.replacementName &&
+            identity.email === mapping.replacementEmail &&
+            (identity.name !== mapping.existingName || identity.email !== mapping.existingEmail))) {
+            throw new Error(`Replacement author identity already exists: ${mapping.replacementName} <${mapping.replacementEmail}>`);
+        }
+        if (mapping.applyToCommitter && beforeInspection.committerIdentities.some((identity) => identity.name === mapping.replacementName &&
+            identity.email === mapping.replacementEmail &&
+            (identity.name !== mapping.existingName || identity.email !== mapping.existingEmail))) {
+            throw new Error(`Replacement committer identity already exists: ${mapping.replacementName} <${mapping.replacementEmail}>`);
+        }
     }
-    const mappingCode = mappings.map((mapping) => {
-        const oldName = Buffer.from(mapping.existingName).toString("latin1");
-        const oldEmail = Buffer.from(mapping.existingEmail).toString("latin1");
-        const newName = Buffer.from(mapping.replacementName).toString("latin1");
-        const newEmail = Buffer.from(mapping.replacementEmail).toString("latin1");
-        return `    (b${JSON.stringify(oldName)}, b${JSON.stringify(oldEmail)}): (b${JSON.stringify(newName)}, b${JSON.stringify(newEmail)}, ${mapping.applyToAuthor ? "True" : "False"}, ${mapping.applyToCommiter ? "True" : "False"})`;
-    });
-    const targetDate = dates.targetDate ? new Date(dates.targetDate) : undefined;
-    const cutoffDate = dates.cutoffDate ? new Date(dates.cutoffDate) : undefined;
-    const targetEpoch = targetDate ? Math.floor(targetDate.getTime() / 1000) : 0;
-    const cutoffEpoch = cutoffDate ? Math.floor(cutoffDate.getTime() / 1000) : 0;
+    const before = await (0, process_1.runProcess)("git", ["-C", repositoryPath, "rev-list", "--all", "--count"]);
+    const mappingValues = mappings.map((mapping) => [
+        ...[
+            mapping.existingName,
+            mapping.existingEmail,
+            mapping.replacementName,
+            mapping.replacementEmail,
+        ].map((value) => Buffer.from(value, "utf8").toString("base64")),
+        mapping.applyToAuthor,
+        mapping.applyToCommitter,
+    ]);
+    const mappingData = Buffer.from(JSON.stringify(mappingValues)).toString("base64");
     const callback = [
-        "mapping = {",
-        ...mappingCode.map((line, index) => `${line}${index === mappingCode.length - 1 ? "" : ","}`),
-        "}",
-        "for key, replacement in mapping.items():",
-        "    old_name, old_email = key",
-        "    new_name, new_email, author_enabled, committer_enabled = replacement",
-        "    if author_enabled and commit.author_name == old_name and commit.author_email == old_email:",
-        "        commit.author_name, commit.author_email = new_name, new_email",
-        "    if committer_enabled and commit.committer_name == old_name and commit.committer_email == old_email:",
-        "        commit.committer_name, commit.committer_email = new_name, new_email",
+        "import base64",
+        `mapping_values = base64.b64decode(b'${mappingData}')`,
+        "import json",
+        "mapping_values = json.loads(mapping_values.decode('ascii'))",
+        "mapping = {}",
+        "for old_name, old_email, new_name, new_email, author_enabled, committer_enabled in mapping_values:",
+        "    key = (base64.b64decode(old_name), base64.b64decode(old_email))",
+        "    mapping[key] = (base64.b64decode(new_name), base64.b64decode(new_email), author_enabled, committer_enabled)",
+        "author = mapping.get((commit.author_name, commit.author_email))",
+        "if author and author[2]:",
+        "    commit.author_name, commit.author_email = author[0], author[1]",
+        "committer = mapping.get((commit.committer_name, commit.committer_email))",
+        "if committer and committer[3]:",
+        "    commit.committer_name, commit.committer_email = committer[0], committer[1]",
     ];
     if (dates.mode !== "preserve") {
-        callback.push(`target_epoch = ${targetEpoch}`, `cutoff_epoch = ${cutoffEpoch}`, "def should_rewrite(value):", "    return True");
+        const target = gitDate(dates.targetDate);
+        const cutoff = dates.mode === "older-than" ? gitDate(dates.cutoffDate) : undefined;
+        callback.push(`target_date = b'${target.epoch} ${target.offset}'`);
         if (dates.mode === "older-than") {
-            callback.push("def author_timestamp():", "    return int(commit.author_date.split(b' ', 1)[0])", "def committer_timestamp():", "    return int(commit.committer_date.split(b' ', 1)[0])", "if not author_timestamp() < cutoff_epoch:", "    pass");
-            callback.push(`if ${dates.author ? "True" : "False"} and author_timestamp() < cutoff_epoch:`, "    commit.author_date = str(target_epoch).encode() + b' +0000'", `if ${dates.committer ? "True" : "False"} and committer_timestamp() < cutoff_epoch:`, "    commit.committer_date = str(target_epoch).encode() + b' +0000'");
+            callback.push(`cutoff_epoch = ${cutoff.epoch}`);
+            if (dates.author) {
+                callback.push("if int(commit.author_date.split(b' ', 1)[0]) < cutoff_epoch:", "    commit.author_date = target_date");
+            }
+            if (dates.committer) {
+                callback.push("if int(commit.committer_date.split(b' ', 1)[0]) < cutoff_epoch:", "    commit.committer_date = target_date");
+            }
         }
         else {
-            callback.push(`${dates.author ? "commit.author_date = str(target_epoch).encode() + b' +0000'" : "pass"}`, `${dates.committer ? "commit.committer_date = str(target_epoch).encode() + b' +0000'" : "pass"}`);
+            if (dates.author)
+                callback.push("commit.author_date = target_date");
+            if (dates.committer)
+                callback.push("commit.committer_date = target_date");
         }
     }
+    if (signal?.aborted)
+        throw new Error("Rewrite cancelled.");
     const result = await (0, process_1.runProcess)("git", [
         "-C", repositoryPath, "filter-repo", "--force", "--commit-callback", callback.join("\n"),
-    ], { timeoutMs: 30 * 60 * 1000 });
+    ], { timeoutMs: 30 * 60 * 1000, signal });
+    if (result.cancelled)
+        throw new Error("Rewrite cancelled.");
     if (result.exitCode !== 0) {
         throw new Error(result.stderr || result.stdout || "git-filter-repo failed.");
     }
     const after = await (0, process_1.runProcess)("git", ["-C", repositoryPath, "rev-list", "--all", "--count"]);
-    void identityLines;
-    void pythonBytes;
     return Number.parseInt(after.stdout.trim(), 10) || Number.parseInt(before.stdout.trim(), 10) || 0;
 }
 async function verifyRepository(repositoryPath) {
@@ -288,6 +396,53 @@ async function verifyRepository(repositoryPath) {
     if (refs.exitCode !== 0 && !refs.stdout.trim())
         errors.push("No valid refs remain in the rewritten repository.");
     return { fsckPassed: fsck.exitCode === 0, errors };
+}
+async function verifyMigration(repositoryPath, expected, mappings) {
+    const verification = await verifyRepository(repositoryPath);
+    const actual = await inspectRepository(repositoryPath);
+    const errors = [...verification.errors];
+    for (const [label, expectedRefs, actualRefs] of [
+        ["branch", expected.branches, actual.branches],
+        ["tag", expected.tags, actual.tags],
+    ]) {
+        const expectedSet = new Set(expectedRefs);
+        const actualSet = new Set(actualRefs);
+        for (const ref of expectedSet)
+            if (!actualSet.has(ref))
+                errors.push(`Expected ${label} is missing: ${ref}`);
+        for (const ref of actualSet)
+            if (!expectedSet.has(ref))
+                errors.push(`Unexpected ${label} was created: ${ref}`);
+    }
+    const mappedIdentity = (identity, kind) => mappings.find((mapping) => mapping.existingName === identity.name &&
+        mapping.existingEmail === identity.email &&
+        (kind === "author" ? mapping.applyToAuthor : mapping.applyToCommitter));
+    for (const [kind, beforeList, afterList, countKey] of [
+        ["author", expected.authorIdentities, actual.authorIdentities, "authorCount"],
+        ["committer", expected.committerIdentities, actual.committerIdentities, "committerCount"],
+    ]) {
+        for (const identity of beforeList) {
+            const mapping = mappedIdentity(identity, kind);
+            if (!mapping) {
+                const preserved = afterList.find((candidate) => candidate.name === identity.name && candidate.email === identity.email);
+                if (!preserved || preserved[countKey] !== identity[countKey]) {
+                    errors.push(`Unselected ${kind} identity changed or disappeared: ${identity.name} <${identity.email}>`);
+                }
+            }
+            else {
+                const target = afterList.find((candidate) => candidate.name === mapping.replacementName && candidate.email === mapping.replacementEmail);
+                if (!target || target[countKey] < identity[countKey]) {
+                    errors.push(`Replacement ${kind} identity was not fully applied for ${identity.name} <${identity.email}>`);
+                }
+                if ((mapping.existingName !== mapping.replacementName ||
+                    mapping.existingEmail !== mapping.replacementEmail) &&
+                    afterList.some((candidate) => candidate.name === identity.name && candidate.email === identity.email)) {
+                    errors.push(`Selected ${kind} identity remains after rewriting: ${identity.name} <${identity.email}>`);
+                }
+            }
+        }
+    }
+    return { fsckPassed: verification.fsckPassed, errors };
 }
 async function createBundle(repositoryPath, outputPath) {
     await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
@@ -326,8 +481,8 @@ async function pushToDestination(repositoryPath, destinationUrl, force) {
     const lsRemote = await (0, process_1.runProcess)("git", ["ls-remote", destinationUrl], { timeoutMs: 60_000 });
     if (lsRemote.exitCode !== 0)
         throw new Error("Destination is not accessible. Verify authentication and repository ownership.");
-    if (lsRemote.stdout.trim()) {
-        throw new Error("Destination repository is not empty. Never overwrite an existing destination by default.");
+    if (lsRemote.stdout.trim() && !force) {
+        throw new Error("Destination repository is not empty. Confirm the destructive force-push option to overwrite it.");
     }
     const args = ["-C", repositoryPath, "push"];
     if (force)
