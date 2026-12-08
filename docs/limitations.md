@@ -7,4 +7,4 @@
 - Git LFS objects and submodule repositories are not rewritten or transferred.
 - Signatures become invalid after hash-changing rewrites.
 - ZIP exports omit `.git` and do not preserve repository history.
-- Windows installer generation and installed-app startup have not been executed in this Linux/WSL environment; use the Windows CI workflow before release.
+- The local Linux/WSL environment cannot execute the Windows installer because Wine is unavailable. The native Windows Actions workflow successfully built, installed, launched, and uploaded the installer in [run 47731736727](https://github.com/devDacs/git-history-rewriter-app/actions/runs/47731736727); repeat that validation for subsequent changes before release.
