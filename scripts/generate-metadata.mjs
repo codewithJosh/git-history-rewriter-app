@@ -5,6 +5,14 @@ import path from "node:path";
 
 const arg = (name) => process.argv.find((item) => item.startsWith(`${name}=`))?.slice(name.length + 1);
 const exec = (command, args) => execFileSync(command, args, { encoding: "utf8" }).trim();
+const npmVersion = arg("--npm-version");
+
+if (!npmVersion) {
+  throw new Error("Missing required --npm-version metadata argument.");
+}
+if (!parseVersion(npmVersion)) {
+  throw new Error(`Invalid npm version '${npmVersion}'; expected a semantic version.`);
+}
 
 function parseVersion(value) {
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(value);
@@ -161,7 +169,7 @@ const metadata = {
   platform: "win32",
   architecture: "x64",
   nodeVersion: process.version,
-  npmVersion: exec("npm", ["--version"]),
+  npmVersion,
   packageManager: "npm",
   lockfile: {
     name: "package-lock.json",

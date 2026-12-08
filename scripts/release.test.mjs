@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -42,9 +43,13 @@ function createMetadataFixture(context, {
   return { root, release };
 }
 
-function runMetadata(root, release) {
+function runMetadata(root, release, {
+  npmVersion = "11.6.2",
+  includeNpmVersion = true,
+  pathValue = process.env.PATH,
+} = {}) {
   const script = path.join(process.cwd(), "scripts/generate-metadata.mjs");
-  return spawnSync(process.execPath, [
+  const args = [
     script,
     `--directory=${release}`,
     "--tag=v0.2.0",
@@ -52,7 +57,13 @@ function runMetadata(root, release) {
     "--run-id=123",
     "--run-attempt=1",
     "--timestamp=2026-01-02T03:04:05.000Z",
-  ], { cwd: root, encoding: "utf8" });
+  ];
+  if (includeNpmVersion) args.push(`--npm-version=${npmVersion}`);
+  return spawnSync(process.execPath, args, {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, PATH: pathValue },
+  });
 }
 
 test("checksum script hashes exactly the two public executable formats", (context) => {
@@ -68,13 +79,22 @@ test("checksum script hashes exactly the two public executable formats", (contex
   assert.equal(sums.trim().split("\n").length, 2);
 });
 
-test("metadata uses exact dependency versions from package-lock and preserves its schema", (context) => {
+test("metadata works without npm in PATH and preserves exact dependency versions and schema", (context) => {
   const { root, release } = createMetadataFixture(context);
-  const result = runMetadata(root, release);
+  const emptyPath = path.join(root, "empty-path");
+  fs.mkdirSync(emptyPath);
+  const result = runMetadata(root, release, { pathValue: emptyPath });
   assert.equal(result.status, 0, result.stderr);
   const metadata = JSON.parse(fs.readFileSync(path.join(release, "build-metadata.json"), "utf8"));
   assert.equal(metadata.electronBuilderVersion, "26.18.0");
   assert.equal(metadata.electronVersion, "39.8.10");
+  assert.equal(metadata.npmVersion, "11.6.2");
+  const lock = fs.readFileSync(path.join(root, "package-lock.json"));
+  assert.equal(metadata.lockfile.sha256, crypto.createHash("sha256").update(lock).digest("hex"));
+  for (const artifact of ["App-Setup.exe", "App-Portable.exe"]) {
+    const bytes = fs.readFileSync(path.join(release, artifact));
+    assert.equal(metadata.sha256[artifact], crypto.createHash("sha256").update(bytes).digest("hex"));
+  }
   for (const field of [
     "applicationName", "applicationVersion", "gitTag", "commitSha", "branch",
     "platform", "architecture", "nodeVersion", "npmVersion", "packageManager",
@@ -83,6 +103,20 @@ test("metadata uses exact dependency versions from package-lock and preserves it
   ]) {
     assert.ok(Object.hasOwn(metadata, field), `Expected metadata field '${field}'.`);
   }
+});
+
+test("metadata fails clearly when npm version metadata is missing", (context) => {
+  const { root, release } = createMetadataFixture(context);
+  const result = runMetadata(root, release, { includeNpmVersion: false });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Missing required --npm-version metadata argument/u);
+});
+
+test("metadata rejects malformed npm version metadata", (context) => {
+  const { root, release } = createMetadataFixture(context);
+  const result = runMetadata(root, release, { npmVersion: "npm-eleven" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Invalid npm version 'npm-eleven'/u);
 });
 
 test("metadata fails clearly when either dependency has no resolved lockfile version", (context) => {
