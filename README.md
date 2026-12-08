@@ -48,6 +48,8 @@ npm run dist
 
 On Windows, `npm run dist:win` writes the NSIS installer to `release/`. The `Windows release` GitHub Actions workflow builds it, silently installs it, and smoke-tests startup. The installer passed this workflow on [run 47731736727](https://github.com/devDacs/git-history-rewriter-app/actions/runs/47731736727). A Linux/WSL cross-build is not considered a finished Windows installer unless Wine is available and the installer passes the same install-and-launch check.
 
+For release operations, tag format, draft recovery, asset verification, and manual publishing, see [Release Engineering](docs/release.md).
+
 ## Safety
 
 The original repository is never rewritten in place. Rewriting changes commit hashes, invalidates signatures, and does not rewrite submodule repositories. ZIP exports omit `.git` and therefore do not preserve history.

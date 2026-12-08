@@ -9,9 +9,14 @@
     "build": "tsc -b && vite build",
     "test": "vitest run",
     "test:integration": "vitest run src/migration-engine",
+    "test:release": "node --test scripts/*.test.mjs",
     "lint": "tsc -b --pretty false",
     "dist": "npm run build && electron-builder --publish never",
-    "dist:win": "npm run build && electron-builder --win --publish never"
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "release:validate": "node scripts/validate-version.mjs",
+    "release:notes": "node scripts/generate-release-notes.mjs",
+    "release:checksums": "node scripts/generate-checksums.mjs",
+    "release:metadata": "node scripts/generate-metadata.mjs"
   },
   "build": {
     "appId": "com.dacs.githistoryrewriter",
@@ -25,8 +30,14 @@
       "package.json"
     ],
     "win": {
-      "target": "nsis",
+      "target": [
+        "nsis",
+        "portable"
+      ],
       "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-Portable-${version}.${ext}"
     },
     "nsis": {
       "oneClick": true,
