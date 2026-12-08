@@ -3,10 +3,56 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 function run(command, args, options = {}) {
   return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options });
+}
+
+function createMetadataFixture(context, {
+  packageDependencies = { electron: "^39.2.3", "electron-builder": "^26.0.12" },
+  lockDependencies = packageDependencies,
+  resolvedVersions = { electron: "39.8.10", "electron-builder": "26.18.0" },
+} = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ghr-metadata-"));
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const release = path.join(root, "release");
+  fs.mkdirSync(release);
+  fs.writeFileSync(path.join(release, "App-Setup.exe"), "installer");
+  fs.writeFileSync(path.join(release, "App-Portable.exe"), "portable");
+
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({
+    name: "fixture",
+    version: "0.2.0",
+    build: { productName: "Fixture App" },
+    devDependencies: packageDependencies,
+  }));
+  const packages = {};
+  for (const [name, version] of Object.entries(resolvedVersions)) {
+    packages[`node_modules/${name}`] = { version };
+  }
+  fs.writeFileSync(path.join(root, "package-lock.json"), JSON.stringify({
+    name: "fixture",
+    lockfileVersion: 3,
+    packages: {
+      "": { name: "fixture", version: "0.2.0", devDependencies: lockDependencies },
+      ...packages,
+    },
+  }));
+  return { root, release };
+}
+
+function runMetadata(root, release) {
+  const script = path.join(process.cwd(), "scripts/generate-metadata.mjs");
+  return spawnSync(process.execPath, [
+    script,
+    `--directory=${release}`,
+    "--tag=v0.2.0",
+    "--commit=abc123",
+    "--run-id=123",
+    "--run-attempt=1",
+    "--timestamp=2026-01-02T03:04:05.000Z",
+  ], { cwd: root, encoding: "utf8" });
 }
 
 test("checksum script hashes exactly the two public executable formats", (context) => {
@@ -20,6 +66,52 @@ test("checksum script hashes exactly the two public executable formats", (contex
   assert.match(sums, /Git History Rewriter-Setup-0\.2\.0\.exe/u);
   assert.match(sums, /Git History Rewriter-Portable-0\.2\.0\.exe/u);
   assert.equal(sums.trim().split("\n").length, 2);
+});
+
+test("metadata uses exact dependency versions from package-lock and preserves its schema", (context) => {
+  const { root, release } = createMetadataFixture(context);
+  const result = runMetadata(root, release);
+  assert.equal(result.status, 0, result.stderr);
+  const metadata = JSON.parse(fs.readFileSync(path.join(release, "build-metadata.json"), "utf8"));
+  assert.equal(metadata.electronBuilderVersion, "26.18.0");
+  assert.equal(metadata.electronVersion, "39.8.10");
+  for (const field of [
+    "applicationName", "applicationVersion", "gitTag", "commitSha", "branch",
+    "platform", "architecture", "nodeVersion", "npmVersion", "packageManager",
+    "lockfile", "electronBuilderVersion", "electronVersion", "githubWorkflowRunId",
+    "githubWorkflowRunAttempt", "buildTimestampUtc", "artifacts", "sha256",
+  ]) {
+    assert.ok(Object.hasOwn(metadata, field), `Expected metadata field '${field}'.`);
+  }
+});
+
+test("metadata fails clearly when either dependency has no resolved lockfile version", (context) => {
+  for (const packageName of ["electron", "electron-builder"]) {
+    const resolvedVersions = { electron: "39.8.10", "electron-builder": "26.18.0" };
+    delete resolvedVersions[packageName];
+    const { root, release } = createMetadataFixture(context, { resolvedVersions });
+    const result = runMetadata(root, release);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, new RegExp(`${packageName} resolved version is missing from package-lock\\.json`, "u"));
+  }
+});
+
+test("metadata fails clearly when a dependency is not declared in package.json", (context) => {
+  const { root, release } = createMetadataFixture(context, {
+    packageDependencies: { electron: "^39.2.3" },
+  });
+  const result = runMetadata(root, release);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /electron-builder is missing from package\.json dependencies and devDependencies/u);
+});
+
+test("metadata fails clearly when a lockfile version conflicts with the declared range", (context) => {
+  const { root, release } = createMetadataFixture(context, {
+    packageDependencies: { electron: "^40.0.0", "electron-builder": "^26.0.12" },
+  });
+  const result = runMetadata(root, release);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /electron lockfile version '39\.8\.10' does not satisfy package\.json declaration '\^40\.0\.0'/u);
 });
 
 test("release notes categorize conventional commits without inventing ambiguous changes", (context) => {
